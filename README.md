@@ -32,6 +32,12 @@ make -C src
 This builds `src/clat` and the respondd module `src/respondd.so`.
 The Gluon package installs `clat` as `/usr/sbin/ebpf-clat`.
 
+CI builds the current source with the Gluon package from community-packages
+against Gluon v2025.1.x and v2026.1.x, and builds a standalone CLAT package
+with the OpenWrt SDK. The standalone CI package does not include the Gluon
+init script or respondd module. CI also builds the daemon and respondd module
+on Linux and runs the stats file unit test.
+
 ## Usage
 
 ```bash
