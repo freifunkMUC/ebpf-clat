@@ -14,7 +14,7 @@ if [ "$BUILD_MODE" = gluon ]; then
 		sed -n \
 			-e 's,^src-git-full ,src-git ,' \
 			-e 's,https://git.openwrt.org/openwrt/,https://github.com/openwrt/,' \
-			-e '/^src-[a-z-]* base /p' feeds.conf.default
+			-e '/^src-[a-z-]* \(--[^ ]* \)*base /p' feeds.conf.default
 		echo "src-link gluon_base /gluon/package"
 		for feed in $GLUON_FEEDS; do
 			case "$feed" in
