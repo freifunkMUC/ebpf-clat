@@ -1,10 +1,11 @@
-# ffmuc-ebpf-clat
+# ebpf-clat
 
-An eBPF-based CLAT (Customer-side transLATor) implementation for Gluon routers, providing IPv4-to-IPv6 translation using traffic control (TC) hooks.
+An eBPF-based CLAT (Customer-side transLATor) implementation for Linux, providing IPv4-to-IPv6 translation using traffic control (TC) hooks.
+Gluon uses it through the package `ffmuc-ebpf-clat` in [freifunk-gluon/community-packages](https://github.com/freifunk-gluon/community-packages), which also has the init script for ffbs-mesh-vpn-parker.
 
 ## Overview
 
-This package implements RFC 6145-compliant IPv4-to-IPv6 translation using eBPF programs attached to network interfaces via TC (Traffic Control). It translates incoming IPv4 packets to IPv6 by embedding IPv4 addresses into configurable IPv6 prefixes, and translates incoming IPv6 packets back.
+ebpf-clat implements RFC 6145-compliant IPv4-to-IPv6 translation using eBPF programs attached to network interfaces via TC (Traffic Control). It translates incoming IPv4 packets to IPv6 by embedding IPv4 addresses into configurable IPv6 prefixes, and translates incoming IPv6 packets back.
 
 ## Features
 
@@ -21,6 +22,15 @@ The translator uses two IPv6 prefixes (need to be specified without `/<size>` su
 - **Remote Prefix**: e.g. `64:ff9b::/96` (well-known prefix)
 
 IPv4 addresses are embedded in the last 32 bits of these prefixes.
+
+## Building
+
+```bash
+make -C src
+```
+
+This builds `src/ebpf-clat` and the respondd module `src/respondd.so`.
+The Gluon package installs the binary as `/usr/sbin/ebpf-clat`.
 
 ## Usage
 
@@ -81,6 +91,7 @@ The respondd module adds the values of all interfaces together and sends them in
     Effect: a ping above the IPv4 route MTU without DF (for example `ping -s 1320` at a route MTU of 1347) gets no answer.
     TCP and UDP are not affected.
 - The route MTU for IPv4 must be at least 28 bytes below the interface MTU (20 for the larger header, 8 for the fragment header)
+- Works only on interfaces without a link-layer header, such as WireGuard (`HAS_ETH_HEADER` is 0 in `clat.bpf.c`)
 - Downstream (IPv4-to-IPv6) translation only
 - Requires root privileges to attach the tcx hooks
 - No handling of packets with local source/destination yet
