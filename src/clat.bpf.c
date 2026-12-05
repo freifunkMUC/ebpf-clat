@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only OR LGPL-2.1-only OR BSD-2-Clause
 #include <stdint.h>
 #include <string.h>
 
@@ -42,7 +43,7 @@ static __always_inline void count_translated(__u32 dir, __u32 bytes) {
 	}
 }
 
-char _license[] SEC("license") = "GPL";
+char _license[] SEC("license") = "Dual BSD/GPL";
 
 #define IP_OFFSET_MASK (0x1FFF)
 #define IP_MF (0x2000)

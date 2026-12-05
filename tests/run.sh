@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only OR LGPL-2.1-only OR BSD-2-Clause
 # Test of the stats files between the daemon and the respondd module. Needs a
 # C compiler and Linux headers. On another OS:
 #   docker run --rm -v "$PWD":/p -w /p gcc:14 sh tests/run.sh

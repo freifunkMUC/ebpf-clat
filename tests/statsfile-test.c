@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
+// SPDX-License-Identifier: GPL-3.0-only OR LGPL-2.1-only OR BSD-2-Clause
 /* Test of the stats files that the daemon writes and respondd reads. */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only OR LGPL-2.1-only OR BSD-2-Clause
 # Build ebpf-clat and respondd.so, then run e2e-test.py as root. Needs clang
 # 20 or later, bpftool, libbpf, libjson-c, the respondd.h header of Gluon,
 # python3, iproute2, and a kernel with tcx (6.6 or later). Run it in a

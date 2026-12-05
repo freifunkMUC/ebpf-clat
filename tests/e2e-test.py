@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only OR LGPL-2.1-only OR BSD-2-Clause
 """End-to-end test of the CLAT counters.
 
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
