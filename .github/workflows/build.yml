@@ -138,7 +138,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-20 libc6-dev-i386 libbpf-dev libelf-dev libjson-c-dev zlib1g-dev
+          sudo apt-get install -y clang-20 iproute2 libc6-dev-i386 libbpf-dev libelf-dev libjson-c-dev python3 zlib1g-dev
       - name: Build bpftool
         run: make -C bpftool/src VMLINUX_BTF= VMLINUX_BTF_PATHS=
       - name: Build and test
@@ -149,3 +149,11 @@ jobs:
             CLANG_INCLUDES="-I/usr/include/$(gcc -dumpmachine)" \
             CLAT_INCLUDES="-I$GITHUB_WORKSPACE/gluon-packages/net/respondd/src"
           sh source/tests/run.sh
+      - name: End-to-end test
+        run: |
+          sudo modprobe tun
+          sudo env \
+            CLANG=clang-20 \
+            BPFTOOL="$GITHUB_WORKSPACE/bpftool/src/bpftool" \
+            CLAT_INCLUDES="-I$GITHUB_WORKSPACE/gluon-packages/net/respondd/src" \
+            unshare --net -- sh source/tests/e2e.sh

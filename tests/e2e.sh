@@ -13,5 +13,6 @@ cp -r src/. "$build"
 arch=$(uname -m)
 make -s -C "$build" CLANG="${CLANG:-clang}" BPFTOOL="${BPFTOOL:-bpftool}" ARCH="$arch" \
 	CLANG_INCLUDES="-I/usr/include/${arch}-linux-gnu" \
+	CLAT_INCLUDES="${CLAT_INCLUDES:-}" \
 	CLAT_CFLAGS="-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Werror"
 python3 tests/e2e-test.py "$build"
