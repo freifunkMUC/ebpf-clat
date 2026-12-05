@@ -69,7 +69,7 @@ The respondd module adds the values of all interfaces together and sends them in
 ## Tests
 
 - `tests/run.sh`: unit test of the stats files.
-- `tests/e2e.sh`: builds the package and runs the CLAT on a TUN device. Needs root (privileged container).
+- `tests/e2e.sh`: builds the package and runs the CLAT on a TUN device. Needs root (privileged container). Set `CLAT_INCLUDES` to the compiler include flag for the directory containing Gluon's `respondd.h` if it is not installed system-wide.
 
 ## Dependencies
 

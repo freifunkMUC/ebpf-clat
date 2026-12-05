@@ -27,8 +27,14 @@ else ifneq ($(filter $(ARCH),$(LIBBPF_ARCHS_EB)),)
 else ifeq ($(ARCH),aarch64)
 	BPF_TARGET_ARCH = arm64
 	BPF_TARGET = bpfel
+else ifeq ($(ARCH),armeb)
+	BPF_TARGET_ARCH = arm -D__ARMEB__
+	BPF_TARGET = bpfeb
 else ifeq ($(ARCH),i386)
 	BPF_TARGET_ARCH = x86
+	BPF_TARGET = bpfel
+else ifeq ($(ARCH),loongarch64)
+	BPF_TARGET_ARCH = loongarch
 	BPF_TARGET = bpfel
 else ifeq ($(ARCH),x86_64)
 	BPF_TARGET_ARCH = x86
