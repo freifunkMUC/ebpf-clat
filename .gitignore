@@ -1,0 +1,6 @@
+# Outputs of src/Makefile
+/src/build/
+/src/clat
+/src/respondd.so
+/src/vmlinux.h
+__pycache__/
