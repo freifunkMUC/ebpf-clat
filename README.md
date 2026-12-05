@@ -26,7 +26,7 @@ IPv4 addresses are embedded in the last 32 bits of these prefixes.
 
 ```bash
 # Start CLAT on interface with index 2, using local prefix 2001:db8:ed0:6::/96 and remote prefix 64:ff9b::/96
-ffmuc-ebpf-clat 2 2001:db8:ff00:1:: 64:ff9b::
+ebpf-clat 2 2001:db8:ff00:1:: 64:ff9b::
 
 # Monitor translation activity
 sudo cat /sys/kernel/debug/tracing/trace_pipe

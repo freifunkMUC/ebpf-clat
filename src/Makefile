@@ -9,6 +9,7 @@ CLAT_INCLUDES ?=
 CLANG_INCLUDES ?= $(CLAT_INCLUDES) -Ivmlinux.h
 MIN_CLANG_VERSION ?= 20
 APPS ?= clat
+BINARIES := $(patsubst clat,ebpf-clat,$(APPS))
 
 # libbpf archs (except mips and arc, due to mixed endianness)
 # https://github.com/libbpf/libbpf/blob/58dd1f58b57294b2e59482245b29e46f1812b82d/src/bpf_tracing.h#L8-L38
@@ -62,12 +63,12 @@ ifeq ($(IS_CLANG_NEW_ENOUGH),0) # 0 equals "false"
 endif
 
 .PHONY: all
-all: $(APPS) respondd.so
+all: $(BINARIES) respondd.so
 
 .PHONY: clean
 clean:
 	$(call msg,CLEAN)
-	$(Q)rm -rf $(OUTPUT) $(APPS) respondd.so
+	$(Q)rm -rf $(OUTPUT) $(BINARIES) respondd.so
 
 $(OUTPUT):
 	$(call msg,MKDIR,$@)
@@ -102,7 +103,9 @@ $(OUTPUT)/%.o: %.c $(wildcard %.h) | $(OUTPUT)
 			-o $@
 
 # Build application binary
-$(APPS): %: $(OUTPUT)/%.o $(OUTPUT)/statsfile.o | $(OUTPUT)
+ebpf-clat: $(OUTPUT)/clat.o
+$(filter-out ebpf-clat,$(BINARIES)): %: $(OUTPUT)/%.o
+$(BINARIES): $(OUTPUT)/statsfile.o | $(OUTPUT)
 	$(call msg,BINARY,$@)
 	$(Q)$(CC) $(CLAT_CFLAGS) $^ \
 			$(CLAT_LDFLAGS) \

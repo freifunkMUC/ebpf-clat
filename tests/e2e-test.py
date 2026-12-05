@@ -6,7 +6,7 @@ Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
 packet in each direction, and checks the stats file, the respondd output, and
 the cleanup at SIGTERM. The device has the qdiscs of simple-tc (mesh VPN
 bandwidth limit) before the CLAT starts: both must work together. Needs root,
-a kernel with tcx (6.6 or later), tc, the built clat and respondd.so (see
+a kernel with tcx (6.6 or later), tc, the built ebpf-clat and respondd.so (see
 e2e.sh).
 """
 import ctypes
@@ -103,7 +103,7 @@ def main():
 
     check(respondd_statistics() == {}, "clat data without a running CLAT")
 
-    clat = subprocess.Popen([os.path.join(SRC, "clat"), str(ifindex), CLAT_PREFIX, PLAT_PREFIX],
+    clat = subprocess.Popen([os.path.join(SRC, "ebpf-clat"), str(ifindex), CLAT_PREFIX, PLAT_PREFIX],
                             stdout=subprocess.DEVNULL)
     try:
         for _ in range(50):
