@@ -1,0 +1,151 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - '*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gluon:
+    name: Gluon ${{ matrix.gluon.ref }} / ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [mips_24kc, mipsel_24kc]
+        gluon:
+          - ref: v2025.1.x
+            openwrt: "24.10.8"
+          - ref: v2026.1.x
+            openwrt: "25.12.6"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - uses: actions/checkout@v7
+        with:
+          repository: freifunk-gluon/gluon
+          ref: ${{ matrix.gluon.ref }}
+          path: gluon
+      - uses: actions/checkout@v7
+        with:
+          repository: freifunkMUC/community-packages
+          ref: 535a27405f541945f802242581e3e89ce4c43402
+          path: community-packages
+      - name: Prepare package with current source
+        run: |
+          mkdir -p feed
+          cp -a community-packages/ffmuc-ebpf-clat feed/
+          rm -r feed/ffmuc-ebpf-clat/src
+          cp -a source/src feed/ffmuc-ebpf-clat/src
+          grep -Fq "\$(PKG_BUILD_DIR)/clat " feed/ffmuc-ebpf-clat/Makefile
+          sed -i "s|\$(PKG_BUILD_DIR)/clat |\$(PKG_BUILD_DIR)/ebpf-clat |" feed/ffmuc-ebpf-clat/Makefile
+      - name: Build
+        env:
+          SDK_IMAGE: ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.gluon.openwrt }}
+        run: |
+          docker build --build-arg "SDK_IMAGE=$SDK_IMAGE" -t clat-sdk source/.github/sdk
+          install -d -m 0777 artifacts
+          docker run --rm \
+            -e BUILD_MODE=gluon \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e 'GIT_CONFIG_VALUE_0=*' \
+            -v "$GITHUB_WORKSPACE/gluon:/gluon:ro" \
+            -v "$GITHUB_WORKSPACE/gluon/package:/package:ro" \
+            -v "$GITHUB_WORKSPACE/feed:/feed:ro" \
+            -v "$GITHUB_WORKSPACE/source/.github/sdk:/ci:ro" \
+            -v "$GITHUB_WORKSPACE/artifacts:/artifacts" \
+            clat-sdk bash /ci/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gluon-${{ matrix.gluon.ref }}-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: error
+
+  openwrt:
+    name: OpenWrt 25.12.6 / ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - aarch64_cortex-a53
+          - arm_cortex-a7_neon-vfpv4
+          - armeb_xscale
+          - i386_pentium4
+          - loongarch64_generic
+          - mips_24kc
+          - mips64_mips64r2
+          - mips64el_mips64r2
+          - mipsel_24kc
+          - powerpc_8548
+          - powerpc64_e5500
+          - riscv64_generic
+          - x86_64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - name: Prepare standalone package
+        run: |
+          mkdir -p feed/ebpf-clat
+          cp source/.github/sdk/openwrt/Makefile feed/ebpf-clat/
+          cp -a source/src feed/ebpf-clat/src
+      - name: Build
+        env:
+          SDK_IMAGE: ghcr.io/openwrt/sdk:${{ matrix.arch }}-25.12.6
+        run: |
+          docker build --build-arg "SDK_IMAGE=$SDK_IMAGE" -t clat-sdk source/.github/sdk
+          install -d -m 0777 artifacts
+          docker run --rm \
+            -e BUILD_MODE=openwrt \
+            -v "$GITHUB_WORKSPACE/feed:/feed:ro" \
+            -v "$GITHUB_WORKSPACE/source/.github/sdk:/ci:ro" \
+            -v "$GITHUB_WORKSPACE/artifacts:/artifacts" \
+            clat-sdk bash /ci/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwrt-25.12.6-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: error
+
+  linux:
+    name: Linux / x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - uses: actions/checkout@v7
+        with:
+          repository: libbpf/bpftool
+          ref: v7.5.0
+          submodules: recursive
+          path: bpftool
+      - uses: actions/checkout@v7
+        with:
+          repository: freifunk-gluon/packages
+          ref: 554255897b17939f49442e2c769596d9217f34b6
+          path: gluon-packages
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-20 libc6-dev-i386 libbpf-dev libelf-dev libjson-c-dev zlib1g-dev
+      - name: Build bpftool
+        run: make -C bpftool/src VMLINUX_BTF= VMLINUX_BTF_PATHS=
+      - name: Build and test
+        run: |
+          make -C source/src \
+            CLANG=clang-20 \
+            BPFTOOL="$GITHUB_WORKSPACE/bpftool/src/bpftool" \
+            CLANG_INCLUDES="-I/usr/include/$(gcc -dumpmachine)" \
+            CLAT_INCLUDES="-I$GITHUB_WORKSPACE/gluon-packages/net/respondd/src"
+          sh source/tests/run.sh
