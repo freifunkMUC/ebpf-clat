@@ -123,7 +123,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-20 libbpf-dev libelf-dev libjson-c-dev zlib1g-dev
+          sudo apt-get install -y clang-20 libc6-dev-i386 libbpf-dev libelf-dev libjson-c-dev zlib1g-dev
       - name: Build bpftool
         run: make -C bpftool/src VMLINUX_BTF= VMLINUX_BTF_PATHS=
       - name: Build and test
