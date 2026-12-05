@@ -2,7 +2,8 @@ ARG SDK_IMAGE
 FROM ${SDK_IMAGE}
 
 USER root
-RUN apt-get update && apt-get install -y ca-certificates curl gnupg \
+RUN sed -i 's|http://deb.debian.org/debian|http://archive.debian.org/debian|g' /etc/apt/sources.list \
+    && apt-get update && apt-get install -y ca-certificates curl gnupg \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg \
     && . /etc/os-release \
     && echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-20 main" > /etc/apt/sources.list.d/llvm.list \
