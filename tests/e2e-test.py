@@ -4,10 +4,10 @@
 
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
 packet in each direction, and checks the stats file, the respondd output,
-the cleanup at SIGTERM, ICMPv6 errors, and an IPv6 UDP checksum of 0. The
-device has the qdiscs of simple-tc (mesh VPN bandwidth limit) before the CLAT
-starts: both must work together. Needs root, a kernel with tcx (6.6 or later),
-tc, the built ebpf-clat and respondd.so (see e2e.sh).
+the cleanup at SIGTERM, ICMPv6 errors, and IPv4 UDP with checksum 0 (also
+fragments). The device has the qdiscs of simple-tc (mesh VPN bandwidth limit)
+before the CLAT starts: both must work together. Needs root, a kernel with tcx
+(6.6 or later), tc, the built ebpf-clat and respondd.so (see e2e.sh).
 """
 import ctypes
 import fcntl
@@ -29,6 +29,7 @@ LOCAL4 = "192.0.0.1"
 REMOTE4 = "198.51.100.7"
 STATS = "/var/run/ebpf-clat/" + IFNAME
 PAYLOAD = b"hello clat"
+SO_NO_CHECK = 11
 
 
 def csum(data):
@@ -158,17 +159,58 @@ def payload_for_zero_csum(sport, dport):
     return struct.pack("!H", ~s & 0xFFFF)
 
 
+def ipv4_frag(ident, offset, mf, payload):
+    flags = (offset // 8) | (0x2000 if mf else 0)
+    hdr = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), ident, flags, 64, 17, 0,
+                      socket.inet_aton(LOCAL4), socket.inet_aton(REMOTE4))
+    return hdr[:10] + struct.pack("!H", csum(hdr)) + hdr[12:] + payload
+
+
 def check_zero_udp_checksum(fd):
-    """An IPv6 UDP checksum that folds to 0 must leave as 0xffff, because IPv6
-    does not allow checksum 0 (RFC 8200 8.1)."""
+    """IPv4 UDP with checksum 0 (RFC 768, for example IPsec NAT-T) must leave
+    with a valid IPv6 UDP checksum, because IPv6 does not allow checksum 0."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((LOCAL4, 4501))
-    sock.sendto(payload_for_zero_csum(4501, 4500), (REMOTE4, 4500))
-    pkts = read_udp6(fd, 0.5)
-    check(len(pkts) == 1 and pkts[0][6] == 17, "IPv6 sum 0: no IPv6 UDP packet")
-    check(pkts[0][46:48] == b"\xff\xff" and udp6_csum_ok(pkts[0]),
-          "IPv6 sum 0: checksum %s, want ffff" % pkts[0][46:48].hex())
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 1)
+    sock.bind((LOCAL4, 4500))
+    for size in (0, 1, 255, 256, 257, 1000, 1400):
+        sock.sendto(os.urandom(size), (REMOTE4, 4500))
+        pkts = read_udp6(fd, 0.5)
+        check(len(pkts) == 1 and pkts[0][6] == 17, "zero checksum, %d B: no IPv6 UDP packet" % size)
+        check(udp6_csum_ok(pkts[0]), "zero checksum, %d B: wrong IPv6 UDP checksum" % size)
+
+    # An IPv6 UDP checksum that folds to 0 must leave as 0xffff (RFC 8200 8.1),
+    # for IPv4 UDP with and without checksum.
+    sock2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock2.bind((LOCAL4, 4501))
+    for name, s, sport in (("checksum 0", sock, 4500), ("checksum", sock2, 4501)):
+        s.sendto(payload_for_zero_csum(sport, 4500), (REMOTE4, 4500))
+        pkts = read_udp6(fd, 0.5)
+        check(len(pkts) == 1 and pkts[0][6] == 17, "IPv4 %s, IPv6 sum 0: no IPv6 UDP packet" % name)
+        check(pkts[0][46:48] == b"\xff\xff" and udp6_csum_ok(pkts[0]),
+              "IPv4 %s, IPv6 sum 0: checksum %s, want ffff" % (name, pkts[0][46:48].hex()))
+    sock2.close()
     sock.close()
+
+    # Fragments, sent one by one on a raw socket. The first fragment of a
+    # zero-checksum datagram has the UDP header: the CLAT drops it (RFC 7915
+    # 4.5). A later fragment has no UDP header: the CLAT translates it.
+    raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    udp = struct.pack("!HHHH", 4500, 4500, 8 + 32, 0) + os.urandom(16)
+    raw.sendto(ipv4_frag(0x4001, 0, True, udp), (REMOTE4, 0))
+    check(read_udp6(fd, 0.5) == [], "zero checksum, first fragment: packet leaves the tunnel")
+    later = os.urandom(16)
+    raw.sendto(ipv4_frag(0x4002, 24, False, later), (REMOTE4, 0))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and pkts[0][6] == 44, "later fragment: no IPv6 fragment")
+    nexthdr, _, frag_off, ident = struct.unpack("!BBHI", pkts[0][40:48])
+    check(nexthdr == 17 and frag_off == 24 and ident == 0x4002 and pkts[0][48:] == later,
+          "later fragment: wrong IPv6 fragment")
+    # Control: the first fragment of a datagram with a checksum is translated.
+    udp = udp[:6] + b"\x12\x34" + udp[8:]
+    raw.sendto(ipv4_frag(0x4003, 0, True, udp), (REMOTE4, 0))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and pkts[0][6] == 44 and pkts[0][40] == 17, "first fragment with checksum: not translated")
+    raw.close()
 
 
 def main():
