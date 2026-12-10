@@ -5,9 +5,10 @@
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
 packet in each direction, and checks the stats file, the respondd output,
 the cleanup at SIGTERM, ICMPv6 errors, and IPv4 UDP with checksum 0 (also
-fragments). The device has the qdiscs of simple-tc (mesh VPN bandwidth limit)
-before the CLAT starts: both must work together. Needs root, a kernel with tcx
-(6.6 or later), tc, the built ebpf-clat and respondd.so (see e2e.sh).
+fragments and a pending checksum offload). The device has the qdiscs of
+simple-tc (mesh VPN bandwidth limit) before the CLAT starts: both must work
+together. Needs root, a kernel with tcx (6.6 or later), tc, the built
+ebpf-clat and respondd.so (see e2e.sh).
 """
 import ctypes
 import fcntl
@@ -213,6 +214,37 @@ def check_zero_udp_checksum(fd):
     raw.close()
 
 
+def check_pending_offload(fd):
+    """A VXLAN tunnel without UDP checksums leaves the inner checksum to the
+    offload (CHECKSUM_PARTIAL). The kernel completes it after the CLAT, so the
+    CLAT cannot compute a valid outer checksum and must drop the packet."""
+    vx = ["ip", "link", "add", "vx0", "type", "vxlan", "id", "42", "local", LOCAL4, "remote", REMOTE4,
+          "dstport", "4789", "noudpcsum"]
+    if subprocess.run(vx, stderr=subprocess.DEVNULL).returncode != 0:
+        print("SKIP: no VXLAN support, pending checksum offload not tested")
+        return
+    # No IPv6 on vx0: its autoconfiguration packets also leave the tunnel.
+    with open("/proc/sys/net/ipv6/conf/vx0/disable_ipv6", "w") as f:
+        f.write("1")
+    for cmd in ("link set vx0 up", "addr add 10.99.0.1/24 dev vx0",
+                "neigh add 10.99.0.2 lladdr 02:00:00:00:00:02 dev vx0 nud permanent"):
+        subprocess.run(["ip"] + cmd.split(), check=True)
+    read_udp6(fd, 0.3)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # Control: an inner packet without checksum has no pending offload.
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 1)
+    sock.sendto(PAYLOAD, ("10.99.0.2", 7))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and udp6_csum_ok(pkts[0]), "VXLAN, inner checksum 0: no valid IPv6 UDP packet")
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 0)
+    sock.sendto(PAYLOAD, ("10.99.0.2", 7))
+    pkts = read_udp6(fd, 0.5)
+    check(pkts == [], "VXLAN, pending inner checksum: packet leaves the tunnel (checksum %s)" %
+          ("valid" if pkts and udp6_csum_ok(pkts[0]) else "wrong"))
+    sock.close()
+    subprocess.run(["ip", "link", "del", "vx0"], check=True)
+
+
 def main():
     fd = open_tun(IFNAME)
     subprocess.run(["ip", "link", "set", IFNAME, "up"], check=True)
@@ -279,6 +311,7 @@ def main():
 
         check_icmp_errors(fd)
         check_zero_udp_checksum(fd)
+        check_pending_offload(fd)
     finally:
         clat.terminate()
         clat.wait(timeout=5)

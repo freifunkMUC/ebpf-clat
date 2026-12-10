@@ -189,6 +189,20 @@ static __always_inline int fill_udp_csum_4(struct __sk_buff *skb, __u32 l3_off, 
 	return TC_ACT_OK;
 }
 
+/* Return 1 if a checksum offload is pending (CHECKSUM_PARTIAL), 0 if not, -1 on error.
+ * TC programs cannot read skb->ip_summed. On CHECKSUM_PARTIAL, bpf_l4_csum_replace()
+ * without BPF_F_PSEUDO_HDR does not change the field (inet_proto_csum_replace_by_diff()).
+ * Else it changes a zero field to 0xfffe. The field at csum_off must be zero, and the
+ * caller must restore it. */
+static __always_inline int csum_offload_pending(struct __sk_buff *skb, __u32 csum_off) {
+	__sum16 probe;
+	if (bpf_l4_csum_replace(skb, csum_off, 0, 1, 0) ||
+	    bpf_skb_load_bytes(skb, csum_off, &probe, sizeof(probe))) {
+		return -1;
+	}
+	return probe == 0;
+}
+
 static __always_inline int update_udp_4to6(struct __sk_buff *skb, __u32 l3_off, __u32 offset, int is_frag) {
 	/* A zero IPv4 UDP checksum (e.g. ESP-in-UDP, RFC 3948) is invalid in IPv6, and an
 	 * incremental update of zero gives a wrong checksum. The remote NAT64 keeps it, so
@@ -203,6 +217,17 @@ static __always_inline int update_udp_4to6(struct __sk_buff *skb, __u32 l3_off, 
 	if (old_check == 0) {
 		if (is_frag) {
 			DEBUG_PRINT("Dropping first fragment of zero-checksum UDP packet");
+			return TC_ACT_SHOT;
+		}
+		/* A pending offload of an inner checksum (for example a local VXLAN tunnel without
+		 * UDP checksums) changes the payload after TC, so a checksum computed now becomes
+		 * wrong. TC programs cannot do the offload or find the inner checksum without
+		 * kernel BTF, so drop the packet. */
+		if (csum_offload_pending(skb, csum_off)) {
+			DEBUG_PRINT("Dropping zero-checksum UDP packet with pending checksum offload");
+			return TC_ACT_SHOT;
+		}
+		if (bpf_skb_store_bytes(skb, csum_off, &old_check, sizeof(old_check), 0)) {
 			return TC_ACT_SHOT;
 		}
 		int ret = fill_udp_csum_4(skb, l3_off, offset);
