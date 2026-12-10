@@ -137,8 +137,9 @@ static __always_inline int update_udp_4to6(struct __sk_buff *skb, __u32 offset) 
 	/* Technically we're supposed to drop UDP packets with a checksum of zero here since IPv6
 	 * has no checksum of its own, but with WireGuard there's no risk of packet corruption so
 	 * we can just let it through and convert back on the other end. */
+	/* BPF_F_MARK_MANGLED_0: IPv6 UDP must not have checksum 0, send 0xffff (RFC 8200 section 8.1). */
 	if (bpf_l4_csum_replace(skb, offset + offsetof(struct udphdr, check), 0, l4_pseudo_csum_4to6(),
-	                        BPF_F_PSEUDO_HDR)) {
+	                        BPF_F_PSEUDO_HDR | BPF_F_MARK_MANGLED_0)) {
 		DEBUG_PRINT("Failed to update L4 checksum");
 		return TC_ACT_SHOT;
 	}

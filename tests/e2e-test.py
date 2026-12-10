@@ -3,11 +3,11 @@
 """End-to-end test of the CLAT counters.
 
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
-packet in each direction, and checks the stats file, the respondd output, the
-cleanup at SIGTERM, and ICMPv6 errors. The device has the qdiscs of simple-tc (mesh VPN
-bandwidth limit) before the CLAT starts: both must work together. Needs root,
-a kernel with tcx (6.6 or later), tc, the built ebpf-clat and respondd.so (see
-e2e.sh).
+packet in each direction, and checks the stats file, the respondd output,
+the cleanup at SIGTERM, ICMPv6 errors, and an IPv6 UDP checksum of 0. The
+device has the qdiscs of simple-tc (mesh VPN bandwidth limit) before the CLAT
+starts: both must work together. Needs root, a kernel with tcx (6.6 or later),
+tc, the built ebpf-clat and respondd.so (see e2e.sh).
 """
 import ctypes
 import fcntl
@@ -132,6 +132,45 @@ def check_icmp_errors(fd):
     raw.close()
 
 
+def read_udp6(fd, timeout):
+    """Return the IPv6 UDP packets and IPv6 fragments that leave the tunnel."""
+    pkts = []
+    end = time.time() + timeout
+    while time.time() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            pkt = os.read(fd, 65535)
+            if pkt[0] >> 4 == 6 and pkt[6] in (17, 44):
+                pkts.append(pkt)
+    return pkts
+
+
+def udp6_csum_ok(pkt):
+    udp = pkt[40:]
+    pseudo = pkt[8:40] + struct.pack("!I3xB", len(udp), 17)
+    return udp[6:8] != b"\0\0" and csum(pseudo + udp) == 0
+
+
+def payload_for_zero_csum(sport, dport):
+    """Return a 2-byte payload that makes the IPv6 UDP checksum fold to 0."""
+    src, dst = v6(CLAT_PREFIX, LOCAL4), v6(PLAT_PREFIX, REMOTE4)
+    udp = struct.pack("!HHHH", sport, dport, 10, 0) + b"\0\0"
+    s = ~csum(src + dst + struct.pack("!I3xB", 10, 17) + udp) & 0xFFFF
+    return struct.pack("!H", ~s & 0xFFFF)
+
+
+def check_zero_udp_checksum(fd):
+    """An IPv6 UDP checksum that folds to 0 must leave as 0xffff, because IPv6
+    does not allow checksum 0 (RFC 8200 8.1)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((LOCAL4, 4501))
+    sock.sendto(payload_for_zero_csum(4501, 4500), (REMOTE4, 4500))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and pkts[0][6] == 17, "IPv6 sum 0: no IPv6 UDP packet")
+    check(pkts[0][46:48] == b"\xff\xff" and udp6_csum_ok(pkts[0]),
+          "IPv6 sum 0: checksum %s, want ffff" % pkts[0][46:48].hex())
+    sock.close()
+
+
 def main():
     fd = open_tun(IFNAME)
     subprocess.run(["ip", "link", "set", IFNAME, "up"], check=True)
@@ -197,6 +236,7 @@ def main():
         check(tbf >= 1, "egress tbf did not see the packet")
 
         check_icmp_errors(fd)
+        check_zero_udp_checksum(fd)
     finally:
         clat.terminate()
         clat.wait(timeout=5)
