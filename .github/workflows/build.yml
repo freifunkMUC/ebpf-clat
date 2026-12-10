@@ -152,6 +152,7 @@ jobs:
       - name: End-to-end test
         run: |
           sudo modprobe tun
+          sudo modprobe vxlan
           sudo env \
             CLANG=clang-20 \
             BPFTOOL="$GITHUB_WORKSPACE/bpftool/src/bpftool" \

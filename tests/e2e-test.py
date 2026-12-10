@@ -3,11 +3,12 @@
 """End-to-end test of the CLAT counters.
 
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
-packet in each direction, and checks the stats file, the respondd output, and
-the cleanup at SIGTERM. The device has the qdiscs of simple-tc (mesh VPN
+packet in each direction, and checks the stats file, the respondd output,
+the cleanup at SIGTERM, and IPv4 UDP with checksum 0 (also fragments and a
+pending checksum offload). The device has the qdiscs of simple-tc (mesh VPN
 bandwidth limit) before the CLAT starts: both must work together. Needs root,
-a kernel with tcx (6.6 or later), tc, the built ebpf-clat and respondd.so (see
-e2e.sh).
+a kernel with tcx (6.6 or later), tc, the built ebpf-clat and respondd.so
+(see e2e.sh).
 """
 import ctypes
 import fcntl
@@ -29,6 +30,7 @@ LOCAL4 = "192.0.0.1"
 REMOTE4 = "198.51.100.7"
 STATS = "/var/run/ebpf-clat/" + IFNAME
 PAYLOAD = b"hello clat"
+SO_NO_CHECK = 11
 
 
 def csum(data):
@@ -87,6 +89,117 @@ def check(cond, msg):
     if not cond:
         print("FAIL:", msg)
         sys.exit(1)
+
+
+def read_udp6(fd, timeout):
+    """Return the IPv6 UDP packets and IPv6 fragments that leave the tunnel."""
+    pkts = []
+    end = time.time() + timeout
+    while time.time() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            pkt = os.read(fd, 65535)
+            if pkt[0] >> 4 == 6 and pkt[6] in (17, 44):
+                pkts.append(pkt)
+    return pkts
+
+
+def udp6_csum_ok(pkt):
+    udp = pkt[40:]
+    pseudo = pkt[8:40] + struct.pack("!I3xB", len(udp), 17)
+    return udp[6:8] != b"\0\0" and csum(pseudo + udp) == 0
+
+
+def payload_for_zero_csum(sport, dport):
+    """Return a 2-byte payload that makes the IPv6 UDP checksum fold to 0."""
+    src, dst = v6(CLAT_PREFIX, LOCAL4), v6(PLAT_PREFIX, REMOTE4)
+    udp = struct.pack("!HHHH", sport, dport, 10, 0) + b"\0\0"
+    s = ~csum(src + dst + struct.pack("!I3xB", 10, 17) + udp) & 0xFFFF
+    return struct.pack("!H", ~s & 0xFFFF)
+
+
+def ipv4_frag(ident, offset, mf, payload):
+    flags = (offset // 8) | (0x2000 if mf else 0)
+    hdr = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), ident, flags, 64, 17, 0,
+                      socket.inet_aton(LOCAL4), socket.inet_aton(REMOTE4))
+    return hdr[:10] + struct.pack("!H", csum(hdr)) + hdr[12:] + payload
+
+
+def check_zero_udp_checksum(fd):
+    """IPv4 UDP with checksum 0 (RFC 768, for example IPsec NAT-T) must leave
+    with a valid IPv6 UDP checksum, because IPv6 does not allow checksum 0."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 1)
+    sock.bind((LOCAL4, 4500))
+    for size in (0, 1, 255, 256, 257, 1000, 1400):
+        sock.sendto(os.urandom(size), (REMOTE4, 4500))
+        pkts = read_udp6(fd, 0.5)
+        check(len(pkts) == 1 and pkts[0][6] == 17, "zero checksum, %d B: no IPv6 UDP packet" % size)
+        check(udp6_csum_ok(pkts[0]), "zero checksum, %d B: wrong IPv6 UDP checksum" % size)
+
+    # An IPv6 UDP checksum that folds to 0 must leave as 0xffff (RFC 8200 8.1),
+    # for IPv4 UDP with and without checksum.
+    sock2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock2.bind((LOCAL4, 4501))
+    for name, s, sport in (("checksum 0", sock, 4500), ("checksum", sock2, 4501)):
+        s.sendto(payload_for_zero_csum(sport, 4500), (REMOTE4, 4500))
+        pkts = read_udp6(fd, 0.5)
+        check(len(pkts) == 1 and pkts[0][6] == 17, "IPv4 %s, IPv6 sum 0: no IPv6 UDP packet" % name)
+        check(pkts[0][46:48] == b"\xff\xff" and udp6_csum_ok(pkts[0]),
+              "IPv4 %s, IPv6 sum 0: checksum %s, want ffff" % (name, pkts[0][46:48].hex()))
+    sock2.close()
+    sock.close()
+
+    # Fragments, sent one by one on a raw socket. The first fragment of a
+    # zero-checksum datagram has the UDP header: the CLAT drops it (RFC 7915
+    # 4.5). A later fragment has no UDP header: the CLAT translates it.
+    raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    udp = struct.pack("!HHHH", 4500, 4500, 8 + 32, 0) + os.urandom(16)
+    raw.sendto(ipv4_frag(0x4001, 0, True, udp), (REMOTE4, 0))
+    check(read_udp6(fd, 0.5) == [], "zero checksum, first fragment: packet leaves the tunnel")
+    later = os.urandom(16)
+    raw.sendto(ipv4_frag(0x4002, 24, False, later), (REMOTE4, 0))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and pkts[0][6] == 44, "later fragment: no IPv6 fragment")
+    nexthdr, _, frag_off, ident = struct.unpack("!BBHI", pkts[0][40:48])
+    check(nexthdr == 17 and frag_off == 24 and ident == 0x4002 and pkts[0][48:] == later,
+          "later fragment: wrong IPv6 fragment")
+    # Control: the first fragment of a datagram with a checksum is translated.
+    udp = udp[:6] + b"\x12\x34" + udp[8:]
+    raw.sendto(ipv4_frag(0x4003, 0, True, udp), (REMOTE4, 0))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and pkts[0][6] == 44 and pkts[0][40] == 17, "first fragment with checksum: not translated")
+    raw.close()
+
+
+def check_pending_offload(fd):
+    """A VXLAN tunnel without UDP checksums leaves the inner checksum to the
+    offload (CHECKSUM_PARTIAL). The kernel completes it after the CLAT, so the
+    CLAT cannot compute a valid outer checksum and must drop the packet."""
+    vx = ["ip", "link", "add", "vx0", "type", "vxlan", "id", "42", "local", LOCAL4, "remote", REMOTE4,
+          "dstport", "4789", "noudpcsum"]
+    if subprocess.run(vx, stderr=subprocess.DEVNULL).returncode != 0:
+        print("SKIP: no VXLAN support, pending checksum offload not tested")
+        return
+    # No IPv6 on vx0: its autoconfiguration packets also leave the tunnel.
+    with open("/proc/sys/net/ipv6/conf/vx0/disable_ipv6", "w") as f:
+        f.write("1")
+    for cmd in ("link set vx0 up", "addr add 10.99.0.1/24 dev vx0",
+                "neigh add 10.99.0.2 lladdr 02:00:00:00:00:02 dev vx0 nud permanent"):
+        subprocess.run(["ip"] + cmd.split(), check=True)
+    read_udp6(fd, 0.3)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # Control: an inner packet without checksum has no pending offload.
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 1)
+    sock.sendto(PAYLOAD, ("10.99.0.2", 7))
+    pkts = read_udp6(fd, 0.5)
+    check(len(pkts) == 1 and udp6_csum_ok(pkts[0]), "VXLAN, inner checksum 0: no valid IPv6 UDP packet")
+    sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 0)
+    sock.sendto(PAYLOAD, ("10.99.0.2", 7))
+    pkts = read_udp6(fd, 0.5)
+    check(pkts == [], "VXLAN, pending inner checksum: packet leaves the tunnel (checksum %s)" %
+          ("valid" if pkts and udp6_csum_ok(pkts[0]) else "wrong"))
+    sock.close()
+    subprocess.run(["ip", "link", "del", "vx0"], check=True)
 
 
 def main():
@@ -152,6 +265,9 @@ def main():
         check(police >= 2, "ingress police did not see the packets")
         tbf = tc_sent_packets("qdisc", "show", "dev", IFNAME, "root") or 0
         check(tbf >= 1, "egress tbf did not see the packet")
+
+        check_zero_udp_checksum(fd)
+        check_pending_offload(fd)
     finally:
         clat.terminate()
         clat.wait(timeout=5)

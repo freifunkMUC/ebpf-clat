@@ -14,6 +14,7 @@ ebpf-clat implements RFC 6145-compliant IPv4-to-IPv6 translation using eBPF prog
 - **RFC 6145 compliance**: Follows standard IPv4-to-IPv6 translation rules
 - **Configurable prefixes**: Supports custom local and remote IPv6 prefixes
 - **Fragment handling**: Translates TCP and UDP fragments in both directions (RFC 7915 IPv6 Fragment header). Drops fragmented ICMP (RFC 7915 section 1.3)
+- **UDP checksum 0**: IPv4 UDP may have checksum 0 (for example IPsec NAT-T, RFC 3948). IPv6 does not allow this, so the CLAT computes the full checksum (RFC 7915 section 4.5). A computed IPv6 UDP checksum of 0 is sent as 0xffff (RFC 8200 section 8.1)
 
 ## Configuration
 
@@ -90,6 +91,15 @@ The respondd module adds the values of all interfaces together and sends them in
     To translate fragmented ICMP, the CLAT must reassemble the packet first, and a stateless TC program cannot do that.
     Effect: a ping above the IPv4 route MTU without DF (for example `ping -s 1320` at a route MTU of 1347) gets no answer.
     TCP and UDP are not affected.
+- Drops the first fragment (offset 0) of fragmented IPv4 UDP with checksum 0 (RFC 7915 section 4.5).
+    The checksum covers all fragments, and a stateless TC program sees only one.
+    The later fragments have no UDP header. The CLAT translates them, but the receiver cannot reassemble the datagram without the first fragment.
+    Linux IPsec NAT-T sends no such packets: it fragments the inner packet before the encapsulation.
+- Drops IPv4 UDP with checksum 0 that is longer than 2048 bytes. This is a limit of the BPF verifier, not of the RFC.
+- Drops IPv4 UDP with checksum 0 when a checksum offload for an inner packet is pending (CHECKSUM_PARTIAL).
+    Example: a local VXLAN tunnel without UDP checksums. The kernel completes the inner checksum after the CLAT, and this changes the bytes of the outer checksum.
+    A TC program cannot complete the inner checksum without kernel BTF.
+    To prevent this, enable UDP checksums on the tunnel (`udpcsum` for VXLAN) or disable the TX checksum offload of the tunnel device.
 - The route MTU for IPv4 must be at least 28 bytes below the interface MTU (20 for the larger header, 8 for the fragment header)
 - Works only on interfaces without a link-layer header, such as WireGuard (`HAS_ETH_HEADER` is 0 in `clat.bpf.c`)
 - Downstream (IPv4-to-IPv6) translation only
