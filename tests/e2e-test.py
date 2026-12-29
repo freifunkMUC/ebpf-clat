@@ -4,11 +4,11 @@
 
 Starts ebpf-clat on a TUN device (no L2 header, like WireGuard), sends one
 packet in each direction, and checks the stats file, the respondd output,
-the cleanup at SIGTERM, and IPv4 UDP with checksum 0 (also fragments and a
-pending checksum offload). The device has the qdiscs of simple-tc (mesh VPN
-bandwidth limit) before the CLAT starts: both must work together. Needs root,
-a kernel with tcx (6.6 or later), tc, the built ebpf-clat and respondd.so
-(see e2e.sh).
+the cleanup at SIGTERM, and IPv4 UDP with checksum 0 (also fragments, a
+pending checksum offload and the 2048-byte limit). The device has the qdiscs
+of simple-tc (mesh VPN bandwidth limit) before the CLAT starts: both must work
+together. Needs root, a kernel with tcx (6.6 or later), tc, the built
+ebpf-clat and respondd.so (see e2e.sh).
 """
 import ctypes
 import fcntl
@@ -31,6 +31,9 @@ REMOTE4 = "198.51.100.7"
 STATS = "/var/run/ebpf-clat/" + IFNAME
 PAYLOAD = b"hello clat"
 SO_NO_CHECK = 11
+IP_MTU_DISCOVER = 10
+IP_PMTUDISC_DO = 2
+UDP_CSUM_MAX = 2048  # UDP_CSUM_CHUNK * UDP_CSUM_MAX_CHUNKS in clat.bpf.c
 
 
 def csum(data):
@@ -130,7 +133,9 @@ def check_zero_udp_checksum(fd):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, 1)
     sock.bind((LOCAL4, 4500))
-    for size in (0, 1, 255, 256, 257, 1000, 1400):
+    # The CLAT sums the UDP packet (8-byte header and payload) in chunks of 256
+    # bytes: 247, 248 and 249 B of payload are 255, 256 and 257 B of UDP.
+    for size in (0, 1, 247, 248, 249, 1000, 1400):
         sock.sendto(os.urandom(size), (REMOTE4, 4500))
         pkts = read_udp6(fd, 0.5)
         check(len(pkts) == 1 and pkts[0][6] == 17, "zero checksum, %d B: no IPv6 UDP packet" % size)
@@ -169,6 +174,37 @@ def check_zero_udp_checksum(fd):
     pkts = read_udp6(fd, 0.5)
     check(len(pkts) == 1 and pkts[0][6] == 44 and pkts[0][40] == 17, "first fragment with checksum: not translated")
     raw.close()
+
+
+def check_zero_udp_checksum_limit(fd):
+    """The CLAT computes the checksum of UDP packets up to 2048 bytes (header
+    and payload) and drops longer ones. A packet with a checksum has no limit."""
+    # The largest IPv6 packet has 2089 bytes. The default MTU (1500) and tbf burst
+    # (2k) are too small for it: IPv4 would fragment it, or tbf would drop it.
+    subprocess.run(["ip", "link", "set", IFNAME, "mtu", "2200"], check=True)
+    subprocess.run(["tc", "qdisc", "change", "dev", IFNAME, "root", "tbf",
+                    "rate", "1500kbit", "burst", "4k", "latency", "50ms"], check=True)
+    fits = UDP_CSUM_MAX - 8
+    # The last packet is the control: it has the size of the dropped packet, so
+    # only the CLAT limit can explain the drop.
+    for name, no_check, size, translated in (("zero checksum", 1, fits, True),
+                                             ("zero checksum", 1, fits + 1, False),
+                                             ("checksum", 0, fits + 1, True)):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, SO_NO_CHECK, no_check)
+        # Set DF: sendto() fails if the packet does not fit, instead of fragmenting it.
+        sock.setsockopt(socket.IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_DO)
+        sock.bind((LOCAL4, 4500))
+        payload = os.urandom(size)
+        sock.sendto(payload, (REMOTE4, 4500))
+        sock.close()
+        pkts = read_udp6(fd, 0.5)
+        if not translated:
+            check(pkts == [], "%s, %d B: packet leaves the tunnel" % (name, size))
+            continue
+        check(len(pkts) == 1 and pkts[0][6] == 17, "%s, %d B: no IPv6 UDP packet" % (name, size))
+        check(pkts[0][48:] == payload, "%s, %d B: wrong payload" % (name, size))
+        check(udp6_csum_ok(pkts[0]), "%s, %d B: wrong IPv6 UDP checksum" % (name, size))
 
 
 def check_pending_offload(fd):
@@ -268,6 +304,7 @@ def main():
 
         check_zero_udp_checksum(fd)
         check_pending_offload(fd)
+        check_zero_udp_checksum_limit(fd)
     finally:
         clat.terminate()
         clat.wait(timeout=5)
