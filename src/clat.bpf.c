@@ -677,6 +677,7 @@ static int __always_inline update_icmp_6to4(struct __sk_buff *skb, __u32 offset,
 		DEBUG_PRINT("Failed to read ICMPv6 header");
 		return TC_ACT_SHOT;
 	}
+	struct icmphdr icmp_old = icmp;
 	/* translate_inner will be set if the packet is an ICMP error packet that includes the original packet in the data section. */
 	__u8 translate_inner = 0;
 
@@ -793,10 +794,6 @@ static int __always_inline update_icmp_6to4(struct __sk_buff *skb, __u32 offset,
 		ip6->payload_len = bpf_htons(bpf_ntohs(ip6->payload_len) - (sizeof(struct ipv6hdr) - sizeof(struct iphdr)));
 	}
 
-
-	/* Update IPv6 next-header to IPv4 ICMP, this will be copied over to translated IPv4 header. */
-	ip6->nexthdr = IPPROTO_ICMP;
-
 	/* Write new header. */
 	if (bpf_skb_store_bytes(skb, offset, &icmp, sizeof(icmp), 0)) {
 		DEBUG_PRINT("Failed to store ICMP header");
@@ -808,9 +805,13 @@ static int __always_inline update_icmp_6to4(struct __sk_buff *skb, __u32 offset,
 		return TC_ACT_SHOT;
 	}
 
-	/* If this is an embedded ICMP being translated, add its checksum delta to outer ICMP */
+	/* The outer ICMP checksum covers the embedded ICMP header, including its updated checksum.
+	 * It does not cover the embedded pseudo-header, so csum_diff cannot be used here. */
 	if (is_inner && outer_icmp_csum_diff) {
-		*outer_icmp_csum_diff = csum_add(*outer_icmp_csum_diff, csum_diff);
+		if (bpf_skb_load_bytes(skb, offset, &icmp, sizeof(icmp))) {
+			return TC_ACT_SHOT;
+		}
+		*outer_icmp_csum_diff = bpf_csum_diff((void *)&icmp_old, sizeof(icmp_old), (void *)&icmp, sizeof(icmp), *outer_icmp_csum_diff);
 	}
 
 	DEBUG_PRINT("Translated ingress ICMP packet");
@@ -897,6 +898,8 @@ static int __always_inline update_l3_6to4(struct __sk_buff *skb, __u32 l3_offset
 		DEBUG_PRINT("Dropping due to unsupported extension");
 		return TC_ACT_SHOT;
 	default: {
+		/* Keep ip6->nexthdr unchanged, the outer ICMP checksum needs the original header. */
+		l4_proto = ip6->nexthdr == IPPROTO_ICMPV6 ? IPPROTO_ICMP : ip6->nexthdr;
 		/* Update L4 (checksums only for TCP&UDP, full header for ICMP). */
 		int ret = update_l4_6to4(skb, l4_offset, ip6, is_inner, outer_icmp_csum_diff);
 		if (ret != TC_ACT_OK) {
@@ -934,8 +937,7 @@ static int __always_inline update_l3_6to4(struct __sk_buff *skb, __u32 l3_offset
 		.id = frag_id,
 		.frag_off = bpf_htons(frag_off),
 		.check = 0,
-		/* For non-fragments, ICMP translation has already set the next header to ICMP. */
-		.protocol = l4_proto ? l4_proto : ip6->nexthdr,
+		.protocol = l4_proto,
 		.ttl = ip6->hop_limit,
 		.saddr = ip6_saddr.in6_u.u6_addr32[3],
 		.daddr = ip6_daddr.in6_u.u6_addr32[3],
