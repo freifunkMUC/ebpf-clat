@@ -92,6 +92,11 @@ struct ipv6_frag_hdr {
  * headers. */
 #define HAS_ETH_HEADER 0
 
+static __always_inline __wsum csum_add(__wsum a, __wsum b) {
+	a += b;
+	return a + (a < b);
+}
+
 /* Fold given checksum difference down into 16 bit. */
 static __always_inline __sum16 csum_fold_helper(__wsum csum) {
 	__wsum sum = (csum >> 16) + (csum & 0xffff);
@@ -429,7 +434,8 @@ static __always_inline int egress_4to6(struct __sk_buff *skb) {
  */
 
 static int __always_inline update_tcp_6to4(struct __sk_buff *skb, __u32 offset, __wsum *outer_icmp_csum_diff) {
-	__u16 old_csum;
+	/* bpf_csum_diff() only takes multiples of 4 bytes before Linux 6.13 */
+	__u32 old_csum = 0;
 	if (outer_icmp_csum_diff) {
 		bpf_skb_load_bytes(skb, offset + offsetof(struct tcphdr, check), &old_csum, sizeof(__u16));
 	}
@@ -447,8 +453,8 @@ static int __always_inline update_tcp_6to4(struct __sk_buff *skb, __u32 offset, 
 		void *data = (void *)(__u64)skb->data;
 		struct tcphdr *tcp = (struct tcphdr *)(data + (__u64)offset);
 		ENSURE_MEM_VALID(tcp);
-		__u16 *new_csum = &(tcp->check);
-		*outer_icmp_csum_diff = bpf_csum_diff((void *)&old_csum, sizeof(__u16), (void *)new_csum, sizeof(__u16), *outer_icmp_csum_diff);
+		__u32 new_csum = tcp->check;
+		*outer_icmp_csum_diff = bpf_csum_diff(&old_csum, sizeof(old_csum), &new_csum, sizeof(new_csum), *outer_icmp_csum_diff);
 	}
 	return TC_ACT_OK;
 }
@@ -457,7 +463,8 @@ static int __always_inline update_udp_6to4(struct __sk_buff *skb, __u32 offset, 
 	/* Technically we're supposed to drop UDP packets with a checksum of zero here since IPv6
 	 * has no checksum of its own, but with WireGuard there's no risk of packet corruption so
 	 * we can just let it through and convert back on the other end. */
-	__u16 old_csum;
+	/* bpf_csum_diff() only takes multiples of 4 bytes before Linux 6.13 */
+	__u32 old_csum = 0;
 	if (outer_icmp_csum_diff) {
 		bpf_skb_load_bytes(skb, offset + offsetof(struct udphdr, check), &old_csum, sizeof(__u16));
 	}
@@ -475,8 +482,8 @@ static int __always_inline update_udp_6to4(struct __sk_buff *skb, __u32 offset, 
 		void *data = (void *)(__u64)skb->data;
 		struct udphdr *udp = (struct udphdr *)(data + (__u64)offset);
 		ENSURE_MEM_VALID(udp);
-		__u16 *new_csum = &(udp->check);
-		*outer_icmp_csum_diff = bpf_csum_diff((void *)&old_csum, sizeof(__u16), (void *)new_csum, sizeof(__u16), *outer_icmp_csum_diff);
+		__u32 new_csum = udp->check;
+		*outer_icmp_csum_diff = bpf_csum_diff(&old_csum, sizeof(old_csum), &new_csum, sizeof(new_csum), *outer_icmp_csum_diff);
 	}
 	return TC_ACT_OK;
 }
@@ -703,7 +710,7 @@ static int __always_inline update_icmp_6to4(struct __sk_buff *skb, __u32 offset,
 
 	/* If this is an embedded ICMP being translated, add its checksum delta to outer ICMP */
 	if (is_inner && outer_icmp_csum_diff) {
-		*outer_icmp_csum_diff = bpf_csum_diff(NULL, 0, NULL, 0, *outer_icmp_csum_diff + csum_diff);
+		*outer_icmp_csum_diff = csum_add(*outer_icmp_csum_diff, csum_diff);
 	}
 
 	DEBUG_PRINT("Translated ingress ICMP packet");
@@ -842,7 +849,7 @@ static int __always_inline update_l3_6to4(struct __sk_buff *skb, __u32 l3_offset
 		__wsum csum_diff = bpf_csum_diff((void *)ip6, sizeof(*ip6), NULL, 0, 0);
 		csum_diff = bpf_csum_diff(NULL, 0, (void *)ip_new, sizeof(*ip_new), csum_diff);
 
-		*outer_icmp_csum_diff = bpf_csum_diff(NULL, 0, NULL, 0, *outer_icmp_csum_diff + csum_diff);
+		*outer_icmp_csum_diff = csum_add(*outer_icmp_csum_diff, csum_diff);
 	}
 
 	return TC_ACT_OK;
