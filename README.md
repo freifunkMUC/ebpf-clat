@@ -99,7 +99,7 @@ The respondd module adds the values of all interfaces together and sends them in
 - Drops IPv4 UDP with checksum 0 when a checksum offload for an inner packet is pending (CHECKSUM_PARTIAL).
     Example: a local VXLAN tunnel without UDP checksums. The kernel completes the inner checksum after the CLAT, and this changes the bytes of the outer checksum.
     A TC program cannot complete the inner checksum without kernel BTF.
-    To prevent this, enable UDP checksums on the tunnel (`udpcsum` for VXLAN) or disable the TX checksum offload of the tunnel device.
+    To prevent this, disable the TX checksum offload of the tunnel device (for example `ethtool -K vxlan0 tx off`).
 - The route MTU for IPv4 must be at least 28 bytes below the interface MTU (20 for the larger header, 8 for the fragment header)
 - Works only on interfaces without a link-layer header, such as WireGuard (`HAS_ETH_HEADER` is 0 in `clat.bpf.c`)
 - Downstream (IPv4-to-IPv6) translation only
