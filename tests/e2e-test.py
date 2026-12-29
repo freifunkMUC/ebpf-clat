@@ -57,6 +57,15 @@ def udp6(src, dst, sport, dport, payload):
     return hdr + udp
 
 
+def tcp6(src, dst, sport, dport):
+    """TCP SYN without options."""
+    tcp = struct.pack("!HHIIBBHHH", sport, dport, 1, 0, 5 << 4, 2, 65535, 0, 0)
+    pseudo = src + dst + struct.pack("!I3xB", len(tcp), 6)
+    tcp = tcp[:16] + struct.pack("!H", csum(pseudo + tcp)) + tcp[18:]
+    hdr = struct.pack("!IHBB", 6 << 28, len(tcp), 6, 64) + src + dst
+    return hdr + tcp
+
+
 def icmp6_error(inner):
     """ICMPv6 port unreachable from the remote host about the packet inner."""
     src, dst = v6(PLAT_PREFIX, REMOTE4), v6(CLAT_PREFIX, LOCAL4)
@@ -116,14 +125,18 @@ def check_icmp_errors(fd):
 
     ours, remote = v6(CLAT_PREFIX, LOCAL4), v6(PLAT_PREFIX, REMOTE4)
     good = udp6(ours, remote, 4000, 5000, PAYLOAD)
-    os.write(fd, icmp6_error(good))
-    pkts = received()
-    check(len(pkts) == 1, "ICMPv6 error: not translated")
-    pkt = pkts[0]
-    check(struct.unpack("!H", pkt[2:4])[0] == len(pkt) and csum(pkt[20:]) == 0, "ICMPv6 error: wrong length or checksum")
-    inner = pkt[28:]
-    addrs = socket.inet_aton(LOCAL4) + socket.inet_aton(REMOTE4)
-    check(inner[0] >> 4 == 4 and inner[12:20] == addrs, "ICMPv6 error: wrong inner header")
+    for name, packet in (("UDP", good),
+                         ("UDP, 64 bytes", udp6(ours, remote, 4000, 5000, b"A" * 64)),
+                         ("TCP", tcp6(ours, remote, 4000, 5000))):
+        os.write(fd, icmp6_error(packet))
+        pkts = received()
+        check(len(pkts) == 1, "ICMPv6 error about %s: not translated" % name)
+        pkt = pkts[0]
+        check(struct.unpack("!H", pkt[2:4])[0] == len(pkt), "ICMPv6 error about %s: wrong length" % name)
+        check(csum(pkt[20:]) == 0, "ICMPv6 error about %s: wrong checksum" % name)
+        inner = pkt[28:]
+        addrs = socket.inet_aton(LOCAL4) + socket.inet_aton(REMOTE4)
+        check(inner[0] >> 4 == 4 and inner[12:20] == addrs, "ICMPv6 error about %s: wrong inner header" % name)
 
     other = v6("2001:db8:99::", LOCAL4)
     for name, inner in (("no IPv6 header", b"\x45" + good[1:]),
