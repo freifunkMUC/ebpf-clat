@@ -66,13 +66,16 @@ def tcp6(src, dst, sport, dport):
     return hdr + tcp
 
 
-def icmp6_error(inner):
-    """ICMPv6 port unreachable from the remote host about the packet inner."""
-    src, dst = v6(PLAT_PREFIX, REMOTE4), v6(CLAT_PREFIX, LOCAL4)
-    icmp = struct.pack("!BBHI", 1, 4, 0, 0) + inner
+def icmp6(src, dst, msg_type, code, rest, data):
+    icmp = struct.pack("!BBHI", msg_type, code, 0, rest) + data
     pseudo = src + dst + struct.pack("!I3xB", len(icmp), 58)
     icmp = icmp[:2] + struct.pack("!H", csum(pseudo + icmp)) + icmp[4:]
     return struct.pack("!IHBB", 6 << 28, len(icmp), 58, 64) + src + dst + icmp
+
+
+def icmp6_error(inner):
+    """ICMPv6 port unreachable from the remote host about the packet inner."""
+    return icmp6(v6(PLAT_PREFIX, REMOTE4), v6(CLAT_PREFIX, LOCAL4), 1, 4, 0, inner)
 
 
 def open_tun(name):
@@ -127,7 +130,8 @@ def check_icmp_errors(fd):
     good = udp6(ours, remote, 4000, 5000, PAYLOAD)
     for name, packet in (("UDP", good),
                          ("UDP, 64 bytes", udp6(ours, remote, 4000, 5000, b"A" * 64)),
-                         ("TCP", tcp6(ours, remote, 4000, 5000))):
+                         ("TCP", tcp6(ours, remote, 4000, 5000)),
+                         ("ICMP echo", icmp6(ours, remote, 128, 0, 0x12340001, PAYLOAD))):
         os.write(fd, icmp6_error(packet))
         pkts = received()
         check(len(pkts) == 1, "ICMPv6 error about %s: not translated" % name)
@@ -137,6 +141,9 @@ def check_icmp_errors(fd):
         inner = pkt[28:]
         addrs = socket.inet_aton(LOCAL4) + socket.inet_aton(REMOTE4)
         check(inner[0] >> 4 == 4 and inner[12:20] == addrs, "ICMPv6 error about %s: wrong inner header" % name)
+        if name == "ICMP echo":
+            check(inner[9] == 1 and inner[20] == 8, "ICMPv6 error about %s: inner packet is no ICMPv4 echo" % name)
+            check(csum(inner[20:]) == 0, "ICMPv6 error about %s: wrong inner checksum" % name)
 
     other = v6("2001:db8:99::", LOCAL4)
     for name, inner in (("no IPv6 header", b"\x45" + good[1:]),
